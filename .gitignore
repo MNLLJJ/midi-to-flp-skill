@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+*.zip
+.DS_Store
+# Image-Line 的工厂内容不随仓库分发（见 README「注意」）
+scripts/ref/*.flp
+scripts/ref/*.fst
