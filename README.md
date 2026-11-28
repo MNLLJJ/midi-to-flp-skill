@@ -1,4 +1,4 @@
-# midi-to-flp
+# midi-to-flp-skill
 
 把 MIDI 直接编译成 FL Studio 工程（`.flp`），不走手工操作：分段切片、FLEX 音色、弯音转滑音、
 自动化片段与 227 链接，全部由脚本生成，附带离线校验器。
@@ -15,8 +15,8 @@
 ### ① 让 AI 把它装到你的环境
 
 ```text
-请把 https://github.com/MNLLJJ/midi-to-flp 安装成你的技能，步骤：
-1) clone 到你的 skills 目录（WorkBuddy 是 ~/.workbuddy/skills/midi-to-flp，
+请把 https://github.com/MNLLJJ/midi-to-flp-skill 安装成你的技能，步骤：
+1) clone 到你的 skills 目录（WorkBuddy 是 ~/.workbuddy/skills/midi-to-flp-skill，
    其他 agent 按你自己的约定放，并确认能被技能加载器识别）；
 2) 检查 Python 依赖：需要 mido（缺了就 pip install mido），Python 3.10+；
 3) 确认本机装了 FL Studio，报告版本（20.8 / 21+ / 2026 都行），
@@ -29,7 +29,7 @@
 ### ② 让它用这个技能做工程
 
 ```text
-用 midi-to-flp 技能把 <path/to/song.mid> 转成 FL 工程，要求：
+用 midi-to-flp-skill 技能把 <path/to/song.mid> 转成 FL 工程，要求：
 - 分段：<按 Intro/A/B/.../Outro 切；或"你先自动提案，我确认后再定稿">；
 - 音色：FLEX，按 FL 导入 MIDI 的 GM 默认映射（需要指定时我另外给）；
 - 弯音：转成滑音音符（半音台阶），不要把弯音烘进微调；
