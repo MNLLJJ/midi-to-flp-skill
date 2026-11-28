@@ -9,15 +9,18 @@ agent_created: true
 把 MIDI 直接编译成 `.flp`，不走 FL 的手工操作。凡是"FL 内部格式没人写清楚"的地方，
 用**让 FL 自己写一遍再提取**或**扫真实工程统计取证**来解决，而不是靠猜。
 
-## 铁律：要操控电脑，先问、最好让用户代劳
+## GUI：默认自动化，例外才打招呼
 
-启动 FL、抢鼠标键盘、切前台窗口都会打断用户正在做的事，而且会撞上 FL 的单实例锁。所以：
+这个技能的前提就是**用户已经装了 FL**，所以需要点界面时**直接做**——能脚本化的脚本化，
+必须点界面的就合成点击/按键，不要动辄回头问用户。
 
-1. **首选：把步骤写清楚，请用户自己点**（用提问工具给出明确的文件路径 + 要点的位置 + 要回报的现象）。
-   一次问 1–2 个动作，比一次性甩十个步骤更容易得到可靠反馈。
-2. 用户同意由你操作时，才用 `scripts/gui/*` 合成点击；**任何** GUI 自动化之前必须说明「占用多久、为什么」。
-3. 用户说稍后 → 先把不依赖 GUI 的部分交付（骨架、音符、滑音、链接、校验），GUI 步骤列成待办。
-4. `FLEX_REF` 已经可用 → 不要再开 GUI，直接构建。
+只有下面几种情况先停一下（用提问工具，一次说清「要做什么 + 占用多久」）：
+
+1. **用户正在用 FL**：FL 单实例，抢焦点会打断他手上的活（先 `tasklist | grep -i fl64` 看）；
+2. **要覆盖用户未保存的工程**（例如导入 MIDI 时会问「开始新项目」）；
+3. 需要改系统级设置 / 装东西 / 重启应用。
+
+操作完把前台窗口还给用户原来在用的窗口。
 
 ## 何时使用
 
@@ -95,7 +98,7 @@ build(midi, out, ref=None, sections=None, title=None, artist=None,
 > 自动化行**不是**排在所有通道之后，而是紧随其所属通道的行（`param_rows` 就地递增）。
 
 ### 4. FLEX 音色
-**先按「铁律」征得同意**，并确认 FL 没在跑（`tasklist | grep -i fl64`）。
+先确认 FL 没在跑（`tasklist | grep -i fl64`）；跑着就先问一句或等它闲下来。
 
 1. FL：文件 → 导入 → MIDI 文件 →（系统对话框选 MIDI）→ FL 的「导入 MIDI 数据」对话框 → 接受 → 另存为 `ref_with_flex.flp`；
 2. 解析该 FLP，取每个通道的 `213`（2707 字节状态块）与 `201`（UTF-16 的 `"FLEX"`）；
@@ -202,9 +205,9 @@ build_flp.build('song.mid','out.flp', sections=SEC, title='曲名', flex_ref='re
 常用环境开关：`TARGET_PPQ` `FLEX_REF` `FLP_REF` `MIXER_REF` `LINK_AUTO` `NO_AUTO`
 `NO_AUTO_ITEMS` `AUTO_FIELDS` `SENTINEL` `LIMIT_CLIPS` `DROP_LAST` `PATLEN_ZERO` `FL21`。
 
-## GUI 兜底时的规矩（用户同意后）
+## GUI 实操要点
 
-- 动手前先征得同意；FL **单实例**，先 `tasklist | grep -i fl64`。
+- FL **单实例**（20.8 与 21+ 不能同时开）：先 `tasklist | grep -i fl64`，占用中就先问一句。
 - 关闭用 `WM_CLOSE` / Alt+F4；问是否保存时选「否」，**不要 taskkill**。
 - **坐标别靠眼睛估**：截图会被缩放。要精确位置就 `EnumChildWindows` + `GetWindowRect` 拿控件矩形，
   或给截图加标尺；悬停看提示条是第二条防线。
