@@ -101,6 +101,7 @@ FL 20.8 与 21+ **共用单实例锁**，不能同时运行。
 SKILL.md                      agent skill 说明（工作流、铁律、兼容矩阵）
 references/flp-pitfalls.md    全部踩坑：现象 → 根因 → 结论
 references/example-delivery.md 一份真实交付的规格与验收清单
+references/handover.md        交接文档：当前状态、复现命令、已知限制
 scripts/flp/rawflp.py         事件级读写（自动展开 255 容器）
 scripts/flp/template.py       抽骨架 + 自动定位空工程混音器
 scripts/flp/midi_model.py     MIDI → 音符/CC/弯音
