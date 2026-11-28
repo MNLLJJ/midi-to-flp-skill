@@ -30,19 +30,22 @@ FL 的 FLP 格式没有公开文档，第三方库（PyFLP / JsFLP）的字段�
 ```bash
 pip install mido            # 唯一的第三方依赖
 
-# 1) 准备一个"骨架工程"：任意 FL 工程另存一份即可（建议 FL 20.8 存出的平铺格式）
-export FLP_REF="/path/to/your_skeleton.flp"
-
-# 2) 构建
+# 1) 构建（骨架会自动从你的 FL 安装目录里找，见下）
 NO_COLOR=1 TARGET_PPQ=96 python -c "
 import sys; sys.path.insert(0,'scripts/flp'); import build_flp
 SEC=[('Intro',0,2),('A',2,10),('B',10,19),('Outro',19,21)]
 build_flp.build('song.mid','out.flp', sections=SEC, title='曲名')"
 
-# 3) 校验
+# 2) 校验
 python scripts/validate_flp.py out.flp     # 末行应为 OK
 python scripts/inspect_links.py out.flp    # 链接解码：源 -> 目标 :: 参数
 ```
+
+**骨架工程是自动找的**，顺序：`FLP_REF` 环境变量 → 仓库自带的 `scripts/ref/*.flp`（若存在）→
+你机器上 FL 安装目录里第一个"有生成器通道 + 有自动化通道"的模板（优先通道数少的，
+通常是 `Data/Templates/Advanced/Electronic/Drum & Bass.flp`）。混音器永远单独取自
+`Data/Templates/Empty/Empty.flp`。想指定自己的工程：`FLP_REF=/path/to/song.flp`；
+想强制走自动发现：`SKELETON=auto`。
 
 不给 `sections` 时用 `auto_sections()` 自动提案并打印，**请人工核对**后再定稿。
 
@@ -74,8 +77,8 @@ scripts/gui/                  合成鼠标键盘（仅在用户同意代劳时�
 
 ## 注意
 
-- **不附带任何 FL／Image-Line 的文件**。骨架工程请用你自己保存的 `.flp`（`FLP_REF`），
-  混音器会自动在你的 FL 安装目录里找 `Templates/Empty/Empty.flp`。
+- **不附带任何 FL／Image-Line 的文件**，也不需要：骨架和混音器都在运行时从你的 FL 安装目录里取
+  （模板 → 结构原型，`Templates/Empty/Empty.flp` → 混音器），可用 `FLP_REF` / `MIXER_REF` 覆盖。
 - FLEX 音色必须来自**真实工程的状态块**——只改预设名字符串不会改变声音。
 - 本项目与 Image-Line 无关，FL Studio 是 Image-Line 的商标。
 

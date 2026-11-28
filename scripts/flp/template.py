@@ -14,7 +14,83 @@ from dataclasses import dataclass
 from rawflp import Ev, parse_events
 
 REF_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DEFAULT_REF = os.environ.get("FLP_REF") or os.path.join(REF_DIR, "ref", "FL 20.8.4.flp")
+BUNDLED_REF = os.path.join(REF_DIR, "ref", "FL 20.8.4.flp")
+
+
+def _fl_roots() -> list[str]:
+    roots = []
+    for var in ("ProgramFiles", "ProgramFiles(x86)"):
+        base = os.environ.get(var)
+        if base:
+            roots.append(os.path.join(base, "Image-Line"))
+    return roots
+
+
+def _profile(path: str) -> tuple[bool, bool, int]:
+    """(has FLEX channel, has automation channel) for a candidate project.
+
+    Both prototypes matter: instruments are cloned from a channel block,
+    automation clips from the first channel that owns a 234 payload.  Preferring
+    a project whose channels are already FLEX avoids inheriting a demo sampler
+    that points at an audio file we do not ship.
+    """
+    try:
+        events = parse_events(open(path, "rb").read())["events"]
+    except Exception:
+        return False, False, 0
+    starts = [i for i, e in enumerate(events) if e.id == 64 and len(e.data) == 2]
+    flex = auto = False
+    for a, b in zip(starts, starts[1:] + [len(events)]):
+        block = events[a:b]
+        if any(e.id == 234 for e in block):
+            auto = True
+        if any(e.id == 213 and len(e.data) > 1000 for e in block):
+            flex = True          # a big plugin state blob = generator channel
+    return flex, auto, len(starts)
+
+
+def find_skeleton() -> str | None:
+    """Locate a project to clone structure from, preferring what ships with FL.
+
+    Order: ``FLP_REF`` env → the bundled reference → any template installed with
+    FL that has both a channel and an automation channel (smallest wins, so we
+    clone a light template instead of a full demo song).
+    """
+    import glob
+
+    force_auto = os.environ.get("SKELETON", "").lower() == "auto"
+    env = os.environ.get("FLP_REF")
+    if env and os.path.exists(env):
+        return env
+    if not force_auto and os.path.exists(BUNDLED_REF):
+        return BUNDLED_REF
+
+    cands: list[str] = []
+    for root in _fl_roots():
+        cands += glob.glob(os.path.join(root, "FL Studio*", "Data", "Templates", "**", "*.flp"),
+                           recursive=True)
+    sized = [(os.path.getsize(p), p) for p in cands if os.path.getsize(p) < 8 << 20]
+    best: tuple | None = None
+    relaxed: tuple | None = None
+    for size, path in sized:
+        flex, auto, nchan = _profile(path)
+        if not nchan:
+            continue
+        # Fewest channels first: a 26-channel performance template carries a lot
+        # of setup we do not want to inherit into the finished song.
+        key = (nchan, size)
+        if flex and auto and (best is None or key < best[0]):
+            best = (key, path)
+        elif auto and (relaxed is None or key < relaxed[0]):
+            relaxed = (key, path)
+    if best:
+        return best[1]
+    if relaxed:
+        return relaxed[1]
+    return BUNDLED_REF if os.path.exists(BUNDLED_REF) else None
+
+
+DEFAULT_REF = find_skeleton()
 
 
 def _find_empty_project() -> str | None:
@@ -115,32 +191,39 @@ def load(path: str = DEFAULT_REF, variant: str = "20") -> Template:
     arr_starts = [i for i, e in enumerate(events) if e.id == 99 and len(e.data) == 2]
 
     prologue_end = min(channel_starts[0], pattern_starts[0]) if pattern_starts else channel_starts[0]
-    # pattern header of the *first* pattern (index 1) in the pattern section
-    pat = next(i for i in pattern_starts if i > prologue_end)
-    pat_end = pat + 1
-    while events[pat_end].id not in (65, 64):
-        pat_end += 1
+    # pattern header of the first pattern block, when the skeleton has one
+    # (some factory templates ship without any pattern at all)
+    pat = pat_end = None
+    if pattern_starts:
+        pat = next((i for i in pattern_starts if i >= prologue_end), pattern_starts[0])
+        pat_end = pat + 1
+        while pat_end < len(events) and events[pat_end].id not in (65, 64, 99):
+            pat_end += 1
 
-    # sampler / automation prototypes
+    # Channel prototypes picked by *structure*, not by iid: the bundled
+    # reference happens to use iid 3/5, but any project may number them
+    # differently.  Automation = first channel owning a 234 payload.
     sampler = auto = None
     for s in channel_starts:
-        iid = struct.unpack("<H", events[s].data)[0]
-        if iid == 3:
-            sampler = _block(events, s)
-        elif iid == 5:
-            auto = _block(events, s)
-    assert sampler and auto
+        block = _block(events, s)
+        if any(e.id == 234 for e in block):
+            auto = auto or block
+        elif sampler is None and any(e.id == 213 for e in block):
+            sampler = block
+    if sampler is None and channel_starts:
+        sampler = _block(events, channel_starts[0])
+    assert sampler and auto, "skeleton needs at least one generator channel and one automation channel"
 
     last_arr = arr_starts[-1]
     mixer_start = next(i for i in range(last_arr, len(events)) if events[i].id == 236)
 
-    # marker prototype: 148, 33, 34, 205 found inside the "Timemarkers" pattern
-    marker = None
+    # Marker prototype (148/33/34/205).  Optional: the builder emits its own
+    # marker events, so a skeleton without timemarkers is perfectly usable.
+    marker = []
     for i, e in enumerate(events):
         if e.id == 148 and i + 3 < len(events) and events[i + 1].id == 33:
             marker = events[i:i + 4]
             break
-    assert marker
 
     track = next(e for e in events[last_arr:mixer_start] if e.id == 238)
 
@@ -151,7 +234,10 @@ def load(path: str = DEFAULT_REF, variant: str = "20") -> Template:
     else:
         mixer = [e for e in events[mixer_start:] if e.id in keep]
 
-    prologue = events[:prologue_end]
+    # The skeleton may carry its own automation links / loop selection; we write
+    # our own 227 records, so anything pre-existing would show up as bogus links
+    # pointing at channels that no longer exist.
+    prologue = [e for e in events[:prologue_end] if e.id not in (227, 217)]
     marker_proto = marker
     if variant == "21":
         ref21 = _find_fl21()
@@ -168,7 +254,7 @@ def load(path: str = DEFAULT_REF, variant: str = "20") -> Template:
 
     return Template(
         prologue=prologue,
-        pattern_header=events[pat:pat_end],
+        pattern_header=events[pat:pat_end] if pat is not None else [],
         sampler=sampler,
         automation=auto,
         arrangement_head=events[last_arr:last_arr + 3],   # 99 New, 241 Name, 36

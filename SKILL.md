@@ -66,10 +66,18 @@ agent_created: true
 
 ## 工作流
 
-### 1. 建骨架
-从任意 FL 工程取骨架（prologue / 采样器通道块 / 自动化通道块 / 轨道记录 / 混音器），
-用 `scripts/flp/template.py` 抽取。默认读 `scripts/ref/FL 20.8.4.flp`，
-换骨架用 `FLP_REF=你的工程.flp` 或 `build(ref=...)`。
+### 1. 建骨架（自动发现）
+`scripts/flp/template.py` 从工程里抽**结构原型**：prologue / 生成器通道块 / 自动化通道块 /
+轨道记录 / 混音器。查找顺序：
+
+1. `FLP_REF` 环境变量（或 `build(ref=...)`）；
+2. 仓库自带的 `scripts/ref/*.flp`（可选，没有就跳过）；
+3. **FL 安装目录**里的模板：`Data/Templates/**/*.flp` 中第一个"有生成器通道 + 有自动化通道"的，
+   按通道数从少到多挑（`Advanced/Electronic/Drum & Bass.flp` 通常胜出）。
+
+混音器永远单独取自 `Data/Templates/Empty/Empty.flp`（可用 `MIXER_REF` 覆盖）。
+原型按**结构**识别，不认 iid：生成器通道 = 带 `213` 的块，自动化通道 = 带 `234` 的块。
+载入时会把骨架自带的 `227` 链接和 `217` 循环选择剥掉，否则会混进一批指向不存在通道的假链接。
 
 > FL 21+ 保存的文件是 **255 容器格式**（`255` + varint 事件 id + varint 长度 + 数据），
 > `scripts/flp/rawflp.py` 的 `parse_events()` 会自动展开；**PyFLP 不行**（会解析跑飞）。
