@@ -578,9 +578,15 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
     # ---- tempo automation (only when the MIDI really changes tempo) -----
     tempo_auto: AutoClip | None = None
     if len(song.tempos) > 1 and _os.environ.get("TEMPO_AUTO", "1") == "1":
-        lo, hi = (float(x) for x in _os.environ.get("TEMPO_RANGE", "60,180").split(","))
+        # FL maps an automation value to the parameter's own knob range, and the
+        # tempo knob runs 10..522 BPM (verified: v=0.5 -> 266, v=1.0 -> 522).
+        lo, hi = (float(x) for x in _os.environ.get("TEMPO_RANGE", "10,522").split(","))
         if hi - lo < 1e-6:
             hi = lo + 1.0
+        bpm_vals = [b for _, b in song.tempos]
+        if min(bpm_vals) < lo or max(bpm_vals) > hi:
+            print(f"WARNING: tempo {min(bpm_vals)}..{max(bpm_vals)} BPM is outside the "
+                  f"automation range [{lo:g},{hi:g}]; set TEMPO_RANGE to widen it")
 
         def to_v(bpm_value: float) -> float:
             return max(0.0, min(1.0, (bpm_value - lo) / (hi - lo)))
