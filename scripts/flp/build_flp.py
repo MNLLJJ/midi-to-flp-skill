@@ -572,6 +572,43 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
             clip.autos.append(ac)
             autos.append(ac)
 
+    # ---- tempo automation (only when the MIDI really changes tempo) -----
+    tempo_auto: AutoClip | None = None
+    if len(song.tempos) > 1 and _os.environ.get("TEMPO_AUTO", "1") == "1":
+        lo, hi = (float(x) for x in _os.environ.get("TEMPO_RANGE", "60,180").split(","))
+        if hi - lo < 1e-6:
+            hi = lo + 1.0
+
+        def to_v(bpm_value: float) -> float:
+            return max(0.0, min(1.0, (bpm_value - lo) / (hi - lo)))
+
+        # the clip must cover the last tempo change too, otherwise the final
+        # step lands early when the MIDI's tempo track runs past the last note
+        song_end = max([c.end for c in patterns] + [song.length_ticks] +
+                       [t for t, _ in song.tempos] + [0])
+        pts: list[tuple[int, float]] = []
+        prev_v = to_v(song.tempos[0][1])
+        pts.append((0, prev_v))
+        for tick, bpm_value in song.tempos[1:]:
+            tick = max(0, min(int(tick), song_end))
+            v = to_v(bpm_value)
+            if tick <= pts[-1][0]:
+                pts[-1] = (tick, v)                     # same tick: overwrite
+                prev_v = v
+                continue
+            pts.append((tick, prev_v))                  # vertical step
+            pts.append((tick, v))
+            prev_v = v
+        if pts[-1][0] < song_end:
+            pts.append((song_end, prev_v))
+        tempo_auto = AutoClip(
+            param=Param("tempo", "速度", None, lambda v: v),
+            start=0, end=song_end, points=pts,
+            channel_iid=0x4000, iid=auto_iid, name="AUTO 速度",
+        )
+        auto_iid += 1
+        autos.append(tempo_auto)
+
     # ---- rows -----------------------------------------------------------
     row = 0
     for ch in channels:
@@ -585,6 +622,9 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
         for clip in ch.clips:
             for ac in clip.autos:
                 ac.row = param_rows[ac.param.key]
+    if tempo_auto is not None:
+        tempo_auto.row = row
+        row += 1
     total_rows = row
 
     # ---- optional FLEX generator replacement ---------------------------
@@ -649,7 +689,9 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
     link_payloads: dict[int, list[bytes]] = {}
     if _os.environ.get("LINK_AUTO", "1") == "1":
         # bend lanes never reach here: they are rendered as slide notes
-        PARAM_ID = {"vol": 0, "pan": 1}          # 0 = channel volume, 1 = channel panning
+        # 5 = tempo, and its module id is the "song" pseudo-module 0x4000, so the
+        # tempo AutoClip carries channel_iid = 0x4000 (see below).
+        PARAM_ID = {"vol": 0, "pan": 1, "tempo": 5}
         for ac in sorted(autos, key=lambda a: a.iid):
             pid = PARAM_ID.get(ac.param.key, 0)
             # FL 2026 layout: param id at [8:10], module id at [10:12]

@@ -121,7 +121,11 @@ def main(path: str) -> int:
         print(f"playlist  : {n} items, max length {max_len} ticks, +28 mismatch {bad_len}")
         if bad_len:
             fails.append(f"{bad_len} playlist items have +28 != +8 (FL 2026 will stretch them)")
-        if max_len > 20000:
+        # A full-song clip in a one-clip-per-track build is legitimate:
+        # 104 bars at PPQ 96 = 39936 ticks.  Only reject lengths beyond
+        # 128 4/4 bars at this PPQ; the +28 check above still catches the
+        # original "millions of bars" corruption.
+        if max_len > max(20000, ppq * 4 * 128):
             fails.append(f"clip length suspicious ({max_len} ticks)")
 
     # ---- notes / slides / fine pitch -----------------------------------

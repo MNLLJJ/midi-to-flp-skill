@@ -60,6 +60,7 @@ class MidiSong:
     title: str
     tracks: list[MidiTrack]
     length_ticks: int
+    tempos: list[tuple[int, float]] = field(default_factory=list)   # (tick, bpm)
 
 
 def _nice_title(track_title: str, marker: str, path: str) -> str:
@@ -104,8 +105,18 @@ def load_midi(path: str) -> MidiSong:
                 tempos.append((t, round(60_000_000 / msg.tempo, 3)))
             elif msg.type == "time_signature":
                 sigs.append((t, (msg.numerator, msg.denominator)))
+    # Normalise the tempo map: sorted, one value per tick, always anchored at 0.
+    tempos.sort(key=lambda x: x[0])
+    tmap: list[tuple[int, float]] = []
+    for tick, val in tempos:
+        if tmap and tmap[-1][0] == tick:
+            tmap[-1] = (tick, val)          # later message on the same tick wins
+        else:
+            tmap.append((tick, val))
+    if tmap and tmap[0][0] != 0:
+        tmap.insert(0, (0, tmap[0][1]))
     if tempos:
-        bpm = min(tempos, key=lambda x: x[0])[1]
+        bpm = tempos[0][1]
     if sigs:
         time_sig = min(sigs, key=lambda x: x[0])[1]
 
@@ -167,7 +178,7 @@ def load_midi(path: str) -> MidiSong:
     tracks = [t for t in tracks if t.notes]
     length = max((tr.last_tick for tr in tracks), default=0)
     return MidiSong(path=path, ppq=ppq, bpm=bpm, time_sig=time_sig,
-                    title=title, tracks=tracks, length_ticks=length)
+                    title=title, tracks=tracks, length_ticks=length, tempos=tmap)
 
 
 def _bend_to_fine_pitch(bend: int) -> int:

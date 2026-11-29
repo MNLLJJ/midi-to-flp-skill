@@ -55,7 +55,7 @@ agent_created: true
 
 | 检查 | 现在的行为 | 你要做的 |
 |---|---|---|
-| 速度 | 扫**全部轨**取最早的 `set_tempo` | 打印 `song.bpm` 核对；多处变速只取首个 |
+| 速度 | 扫**全部轨**建 tempo map；多处变速会自动生成 tempo 自动化片段 | 打印 `song.bpm` 核对首个速度；变速幅度超出 60..180 要调 `TEMPO_RANGE` |
 | 空轨 | 无音符的轨被丢弃 | 确认通道数 = 有声部的轨数 |
 | MIDI ch10 | 强制命名 `NN Drum Kit` | 确认它真是鼓；放错通道的旋律要改回音高乐器 |
 | 段落 | 不给 `sections` 就用 `auto_sections()`，并打印 | **必读打印结果**；不对就传 `sections=[(名, 起, 止), ...]`（0 基小节） |
@@ -118,6 +118,12 @@ build(midi, out, ref=None, sections=None, title=None, artist=None,
 > **参考工程必须用同一份 MIDI 生成**：构建只断言数量（`len(flex_blocks) == len(channels)`），
 > 顺序错了不会报错，只会把钢琴音色装到鼓轨上。
 >
+> **按 `213` 里的预设名挑块，别按通道名挑**：事件 `203` 的通道名只是 GM 标签
+> （program 0 → "Acoustic Grand"），真音色在 `213` 状态块的 ASCII 字符串里
+> （`General Midi Library | Acoustic Piano` / `Drum Standard Kit`）。曾把标着
+> "Acoustic Grand" 但实际是 `Drum Standard Kit` 的块复制到 5 轨，FL 里全变成鼓组。
+> 详见 `references/flp-pitfalls.md` §E10。
+>
 > 只改 `213` 里的包名/预设名**不会**改变声音，参数才是声音。
 
 ### 5. 弯音 → 滑音音符
@@ -156,6 +162,11 @@ events.append(Ev(227, rec))
 **自动化载荷（`234`）三条铁律**：第 8 字节写 `0`；点用 RDP 简化到 ≤100 个
 （>4 KB 会被截断，曲线只画开头；容差别放到 0.3 以上，否则方波台阶被压成长斜坡）；
 坐标单位是 **beat**，写入前 `pos / PPQ`（写成 tick 会让 9 小节变 900 小节）。
+
+**变速 MIDI**：`len(tempos) > 1` 时会额外生成一条 **tempo 自动化片段**
+（参数 id `5`，模块 `0x4000`，片段名 `AUTO 速度`），点按"台阶"写：每个变速点写两条
+`(t, 旧值)`、`(t, 新值)`。值映射默认线性 `[60,180] BPM ↔ [0,1]`（由一份手画工程定标：
+v=0.5→120、v=1.0→180），跑出范围就调 `TEMPO_RANGE="lo,hi"`；`TEMPO_AUTO=0` 可关掉。
 
 **验证**（两步都要）：
 1. `python scripts/inspect_links.py out.flp` → 打印 `源片段 -> 目标通道 :: 参数`，核对分布；
