@@ -507,12 +507,15 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
             params=params,
         ))
 
-    if sections is not None and sections != "auto":
+    # Sections are always given in *bars* and converted here: auto_sections()
+    # also returns bar indices, so both paths need the same multiplication
+    # (forgetting it on the auto path produced 1-bar clips that held no notes).
+    if sections is None or sections == "auto":
+        proposal = auto_sections(song)
+        print("sections (auto):", ", ".join(f"{n} {a}-{b}" for n, a, b in proposal))
+        sections = [(nm, float(b0) * bar, float(b1) * bar) for nm, b0, b1 in proposal]
+    else:
         sections = [(nm, float(b0) * bar, float(b1) * bar) for nm, b0, b1 in sections]
-
-    if sections is None:
-        sections = auto_sections(song)
-        print("sections (auto):", ", ".join(f"{n} {a}-{b}" for n, a, b in sections))
     if _os.environ.get("DROP_LAST") == "1":
         sections = sections[:-1]
 
