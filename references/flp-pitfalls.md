@@ -226,6 +226,10 @@ print(ss[:2])   # ['General Midi Library', 'Acoustic Piano'] 才是钢琴
 iid 8 虽标着「09 Drum Kit」且与 GM 8 对应，但 iid 8 在早期 `flex_full.flp` 中被错误地
 挂到了名为「09 Acoustic Grand」的通道上——按通道名选会选中鼓。**一律按 `213` 预设名选。**
 
+**代码层的补救（2026-11-29）**：构建时按 `213` 的预设名建索引，`flex_map` / `FLEX_MAP` 可显式指定
+"哪个轨道要哪个预设"；不给映射时只按顺序、并要求数量相等（不再静默截断）。每次构建都会打印
+`flex NN <通道名> -> <预设名>` 对照表，且对"旋律轨拿到 *Kit* 预设 / 鼓轨拿到旋律预设"打 WARNING。
+
 **修复记录**：`Gesture Melo 176BPM.mid` 5 轨全部改用 `Acoustic Piano` 块；
 输出 5×2707 B 状态块，md5 一致，结构校验 OK。
 

@@ -8,6 +8,7 @@ below the clip it belongs to.
 from __future__ import annotations
 
 import os
+import re
 import struct
 import sys
 from collections import defaultdict
@@ -124,6 +125,34 @@ PARAMS = [
     # knob flicker 0/127 for nothing (see docs/PITFALLS.md §E7).
     Param("bend", "Pitch Bend", None, lambda v: (v + 8192) / 16383),
 ]
+
+
+def _flex_preset(block: list) -> str:
+    """Preset name carried *inside* the 213 state blob (2nd ASCII run).
+
+    Event 203 is only the GM label that ``channel_label()`` derived from the MIDI
+    program, so a channel called "09 Acoustic Grand" can perfectly well hold a
+    Drum Standard Kit.  When choosing FLEX blocks, this string is the truth.
+    """
+    for e in block:
+        if e.id == 213 and len(e.data) > 1000:
+            runs = [m.decode("ascii") for m in re.findall(rb"[ -~]{4,}", e.data)]
+            return runs[1] if len(runs) > 1 else (runs[0] if runs else "")
+    return ""
+
+
+def _parse_flex_map(value) -> dict:
+    """``flex_map`` accepts {track_index: "Preset"} or "0=Preset,3=Marimba"."""
+    if not value:
+        return {}
+    if isinstance(value, dict):
+        return {int(k): str(v).strip() for k, v in value.items()}
+    out = {}
+    for part in str(value).split(","):
+        if "=" in part:
+            key, val = part.split("=", 1)
+            out[int(key.strip())] = val.strip()
+    return out
 
 
 @dataclass
@@ -433,7 +462,8 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
           sections: list[tuple[str, float, float]] | None = None,
           title: str | None = None, artist: str | None = None,
           flex_ref: str | None = None, shift_to_zero: bool | None = None,
-          genre: str = "MIDI Import", url: str = "") -> dict:
+          genre: str = "MIDI Import", url: str = "",
+          flex_map: dict | str | None = None) -> dict:
     """Compile a MIDI file into an FLP.
 
     ``sections``  explicit song map as ``(name, bar0, bar1)`` in *source* bars.
@@ -637,26 +667,84 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
     total_rows = row
 
     # ---- optional FLEX generator replacement ---------------------------
-    flex_blocks = []
+    flex_blocks: list = []
+    flex_presets: list = []
     flex_ref = flex_ref or _os.environ.get("FLEX_REF")
     if flex_ref:
         finfo = parse_events(open(flex_ref, "rb").read())
+        ref_chans: list = []
         cur = None
         for e in finfo["events"]:
             if e.id == 64 and len(e.data) == 2:
                 if cur:
-                    flex_blocks.append(cur)
-                cur = [e]
+                    ref_chans.append(cur)
+                cur = {"iid": struct.unpack("<H", e.data)[0], "block": [e], "name": "", "preset": ""}
             elif cur is not None:
                 if e.id in (65, 99):
-                    flex_blocks.append(cur)
+                    ref_chans.append(cur)
                     cur = None
                 else:
-                    cur.append(e)
+                    cur["block"].append(e)
         if cur:
-            flex_blocks.append(cur)
-        flex_blocks = flex_blocks[: len(channels)]
-        assert len(flex_blocks) == len(channels), f"FLEX blocks {len(flex_blocks)} != {len(channels)}"
+            ref_chans.append(cur)
+        for r in ref_chans:
+            for e in r["block"]:
+                if e.id == 203:
+                    try:
+                        r["name"] = e.data.decode("utf-16-le").rstrip("\x00")
+                    except UnicodeDecodeError:
+                        pass
+            r["preset"] = _flex_preset(r["block"])
+        # automation channels are 64-blocks too; only generators carry a preset
+        ref_chans = [r for r in ref_chans if r["preset"]]
+
+        mapping = _parse_flex_map(flex_map if flex_map is not None
+                                  else _os.environ.get("FLEX_MAP"))
+        picked: list = []
+        if mapping:
+            # Explicit selection by preset name.  This is the safe route when the
+            # reference project came from a different MIDI: its channel order and
+            # its event-203 labels then say nothing about our tracks.
+            by_preset: dict = {}
+            for r in ref_chans:
+                if r["preset"]:
+                    by_preset.setdefault(r["preset"].lower(), []).append(r)
+            for idx in range(len(channels)):
+                want = mapping.get(idx, "")
+                hit = None
+                if want:
+                    hit = next((c for c in by_preset.get(want.lower(), []) if c not in picked), None)
+                if hit is None:
+                    if idx < len(ref_chans):
+                        hit = ref_chans[idx]
+                        if want:
+                            print("WARNING: preset %r (track %d) not found in %s, used channel #%d (%s)"
+                                  % (want, idx, flex_ref, idx, ref_chans[idx]["preset"]))
+                if hit is None:
+                    raise AssertionError("no FLEX block for track %d" % idx)
+                picked.append(hit)
+        else:
+            assert len(ref_chans) == len(channels), (
+                "FLEX ref has %d channels but the song needs %d; pass flex_map={track: 'Preset'}"
+                " (or FLEX_MAP) to select blocks by preset name"
+                % (len(ref_chans), len(channels)))
+            picked = ref_chans[:]
+        flex_blocks = [p["block"] for p in picked]
+        flex_presets = [p["preset"] for p in picked]
+
+        # A drum kit on a melodic track (or the reverse) means the blocks are
+        # mis-mapped; the channel name is only a GM label, never a guarantee.
+        for ch, preset in zip(channels, flex_presets):
+            if not preset:
+                continue
+            drum_label = "Drum Kit" in ch.name
+            # "Synth Drum" is a pitched instrument, only a *kit* is a drum kit
+            drum_preset = "kit" in preset.lower()
+            if drum_label != drum_preset:
+                print("WARNING: track %02d %r got FLEX preset %r (check flex_map)"
+                      % (ch.iid, ch.name, preset))
+        for ch, preset in zip(channels, flex_presets):
+            print("  flex %02d %-22s -> %s" % (ch.iid, ch.name, preset))
 
     # ---- events ---------------------------------------------------------
     events: list[Ev] = []
@@ -865,6 +953,7 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
         "size": len(data),
         "channels": len(channels),
         "automation_channels": len(autos),
+        "flex_presets": flex_presets,
         "patterns": len(patterns),
         "notes": sum(len(c.notes) for c in patterns),
         "rows": total_rows,
