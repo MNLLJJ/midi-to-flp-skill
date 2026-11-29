@@ -1,6 +1,7 @@
 ---
 name: midi-to-flp-skill
 description: Build or patch FL Studio .flp projects directly from MIDI or script - section-sliced patterns, FLEX generators with GM presets, pitch bend as FL slide notes, and automation clips linked to the correct channel and parameter (event 227). Includes an offline validator, a link decoder, and a cross-version compatibility matrix (FL 20.8 / 21+ / 2026). Use when generating, patching or validating FLP files, or when playlist items, FLEX presets, slide notes, automation clips or automation links behave unexpectedly.
+version: 0.2.0
 agent_created: true
 ---
 
@@ -55,7 +56,7 @@ agent_created: true
 
 | 检查 | 现在的行为 | 你要做的 |
 |---|---|---|
-| 速度 | 扫**全部轨**建 tempo map；多处变速会自动生成 tempo 自动化片段 | 打印 `song.bpm` 核对首个速度；变速幅度超出 60..180 要调 `TEMPO_RANGE` |
+| 速度 | 扫**全部轨**建 tempo map；多处变速会自动生成 tempo 自动化片段 | 打印 `song.bpm` 核对首个速度；速度超出 `[10,522]` 要调 `TEMPO_RANGE` |
 | 空轨 | 无音符的轨被丢弃 | 确认通道数 = 有声部的轨数 |
 | MIDI ch10 | 强制命名 `NN Drum Kit` | 确认它真是鼓；放错通道的旋律要改回音高乐器 |
 | 段落 | 不给 `sections` 就用 `auto_sections()`，并打印 | **必读打印结果**；不对就传 `sections=[(名, 起, 止), ...]`（0 基小节） |

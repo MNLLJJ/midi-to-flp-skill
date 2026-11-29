@@ -83,7 +83,27 @@ python scripts/inspect_links.py out.flp    # 链接解码：源 -> 目标 :: 参
 `Data/Templates/Empty/Empty.flp`。想指定自己的工程：`FLP_REF=/path/to/song.flp`；
 想强制走自动发现：`SKELETON=auto`。
 
-不给 `sections` 时用 `auto_sections()` 自动提案并打印，**请人工核对**后再定稿。
+不给 `sections` 时用 `auto_sections()` 自动提案并打印，**请人工核对**后再定稿（`sections` 一律是 0 基小节号）。
+
+### 两个常用开关
+
+**变速 MIDI**：检测到多个 `set_tempo` 时会自动生成一条 `AUTO 速度` 片段（227 参数 `5` / 模块 `0x4000`），
+按台阶还原。值映射是 FL 的 tempo 旋钮量程 `[10,522] BPM ↔ [0,1]`：
+
+```bash
+TEMPO_RANGE="10,522"   # 换量程（曲子速度超出 10..522 时用）
+TEMPO_AUTO=0           # 关掉 tempo 自动化，只保留首个速度
+```
+
+**FLEX 音色**：参考工程默认按通道顺序套用，**不是同一份 MIDI 生成参考工程时必须显式点名**，
+否则会把预设装到错的轨道上（典型症状：钢琴轨变成鼓组或 BooBass）：
+
+```python
+build_flp.build('song.mid', 'out.flp', flex_ref='ref_with_flex.flp',
+                flex_map={0: 'Acoustic Piano', 1: 'Acoustic Piano'})   # 按 213 里的预设名挑块
+```
+
+构建时会打印 `flex NN <通道名> -> <预设名>` 对照表，并对"旋律轨拿到 *Kit* 预设 / 鼓轨拿到旋律预设"告警。
 
 ## 版本兼容
 
