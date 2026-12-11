@@ -1,7 +1,7 @@
 ---
 name: midi-to-flp-skill
 description: Build or patch FL Studio .flp projects directly from MIDI or script - section-sliced patterns (MIDI markers or auto), FLEX generators with GM presets, per-program channel splitting, pitch bend as FL slide notes, automation clips linked to the correct channel and parameter (event 227), plus a note-reconciliation report. Includes an offline validator, a link decoder, and a cross-version compatibility matrix (FL 20.8 / 21+ / 2026). Use when generating, patching or validating FLP files, or when playlist items, FLEX presets, slide notes, automation clips or automation links behave unexpectedly.
-version: 0.2.0
+version: 0.3.0
 agent_created: true
 ---
 
