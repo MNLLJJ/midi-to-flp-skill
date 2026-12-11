@@ -130,7 +130,7 @@ PARAMS = [
 def _flex_preset(block: list) -> str:
     """Preset name carried *inside* the 213 state blob (2nd ASCII run).
 
-    Event 203 is only the GM label that ``channel_label()`` derived from the MIDI
+    Event 203 is only the GM label that ``part_label()`` derived from the MIDI
     program, so a channel called "09 Acoustic Grand" can perfectly well hold a
     Drum Standard Kit.  When choosing FLEX blocks, this string is the truth.
     """
@@ -187,6 +187,9 @@ class ChannelDef:
     color: tuple[int, int, int, int]
     notes: list[Note]
     params: list[Param]
+    track_pos: int = -1          # index into song.tracks
+    program: int = 0             # GM program this channel covers
+    midi_channel: int = 0
     row: int = -1
     clips: list[Clip] = field(default_factory=list)
 
@@ -194,20 +197,29 @@ class ChannelDef:
 # --------------------------------------------------------------------------
 # Helpers
 # --------------------------------------------------------------------------
-def channel_label(track) -> str:
-    """``01 Harmonica`` / ``06 Nylon Guitar · Fret Noise``."""
-    if getattr(track, "channel", -1) == 9:      # GM percussion channel
-        return f"{track.index:02d} Drum Kit"
-    counts: dict[int, int] = defaultdict(int)
+def part_label(track, program: int, channel: int, letter: str = "") -> str:
+    """``01 Harmonica`` / ``04A String Ensemble 1``.
+
+    A MIDI track can hold more than one instrument: a program change splits it by
+    program, and a format-0 file puts many MIDI channels in one track.  Letter
+    suffixes keep the parts of one track adjacent and unambiguous.
+    """
+    if channel == 9:                            # GM percussion channel
+        return f"{track.index:02d}{letter} Drum Kit"
+    return f"{track.index:02d}{letter} {gm_name(program)}"
+
+
+def split_track_parts(track) -> list[tuple[int, int, list[Note]]]:
+    """Group a track's notes by (MIDI channel, GM program in force).
+
+    Grouping by program alone merged a format-0 file's channel-9 drums into the
+    channel-0 piano part; the channel is part of the identity.
+    """
+    groups: dict[tuple[int, int], list[Note]] = defaultdict(list)
     for n in track.notes:
-        counts[track.program_at(n.start)] += 1
-    order = sorted(counts.items(), key=lambda kv: -kv[1])
-    if not order:
-        return f"{track.index:02d} Empty"
-    labels = [gm_name(order[0][0])]
-    if len(order) > 1 and order[1][1] >= order[0][1] * 0.25:
-        labels.append(gm_name(order[1][0]))
-    return f"{track.index:02d} " + " / ".join(labels)
+        groups[(n.channel, track.program_at(n.start, n.channel))].append(n)
+    order = sorted(groups, key=lambda k: (min(n.start for n in groups[k]), k))
+    return [(ch, prog, groups[(ch, prog)]) for ch, prog in order]
 
 
 
@@ -458,27 +470,52 @@ def param_points(track, param: Param, start: int, end: int) -> list[tuple[int, f
 # --------------------------------------------------------------------------
 # Build
 # --------------------------------------------------------------------------
+def sections_from_markers(song) -> list[tuple[str, float, float]] | None:
+    """Tick-based section map from MIDI markers (markers own the timeline)."""
+    marks = sorted((t, n) for t, n in song.markers if 0 <= t < song.length_ticks)
+    if not marks:
+        return None
+    total = song.length_ticks
+    out: list[tuple[str, float, float]] = []
+    if marks[0][0] > 0:
+        out.append(("Intro", 0.0, float(marks[0][0])))
+    used: dict[str, int] = defaultdict(int)
+    for i, (t, name) in enumerate(marks):
+        end = marks[i + 1][0] if i + 1 < len(marks) else total
+        if end <= t:
+            continue
+        nm = (name or f"S{i + 1}").strip()
+        used[nm] += 1
+        if used[nm] > 1:
+            nm = f"{nm} {used[nm]}"
+        out.append((nm, float(t), float(end)))
+    return out
+
+
 def build(midi_path: str, out_path: str, ref: str | None = None,
           sections: list[tuple[str, float, float]] | None = None,
           title: str | None = None, artist: str | None = None,
           flex_ref: str | None = None, shift_to_zero: bool | None = None,
           genre: str = "MIDI Import", url: str = "",
-          flex_map: dict | str | None = None) -> dict:
+          flex_map: dict | str | None = None,
+          report_path: str | None = None) -> dict:
     """Compile a MIDI file into an FLP.
 
     ``sections``  explicit song map as ``(name, bar0, bar1)`` in *source* bars.
-                  When given, the timeline is NOT shifted and no cut tweaking is
-                  applied - the caller's map is authoritative.
-                  When omitted, the built-in ラズベリー map + CUT_SHIFT /
-                  CUT_BACK_BARS / SHIFT_TO_ZERO knobs are used.
+                  When omitted, MIDI markers are used as the song map; without
+                  markers it falls back to ``auto_sections()``.  ``"auto"``
+                  forces the activity-based proposal.
     ``title``     overrides the project title (falls back to the MIDI name).
     ``artist``    project author field (defaults to the title).
     ``flex_ref``  FLP whose channel blocks carry real FLEX states (see SKILL.md).
+    ``report_path``  where to write the reconciliation JSON (default:
+                  ``<out>.report.json``; set ``REPORT=0`` to skip).
     """
     import os as _os
     NO_AUTO = _os.environ.get("NO_AUTO") == "1"
     NO_MARK = _os.environ.get("NO_MARK") == "1"
     NO_COLOR = _os.environ.get("NO_COLOR") == "1"
+    STRICT_NOTES = _os.environ.get("STRICT_NOTES", "1") == "1"
 
     song: MidiSong = load_midi(midi_path)
     if title:
@@ -486,22 +523,48 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
     variant = "21" if _os.environ.get("FL21") == "1" else "20"
     tpl = tpl_mod.load(ref or tpl_mod.DEFAULT_REF, variant=variant)
 
+    marker_sections = (sections is None and bool(song.markers)
+                       and _os.environ.get("USE_MARKERS", "1") == "1")
+
+    # FL does *not* honour an arbitrary ticks-per-beat from the header: it only
+    # knows its own project PPQ values (24/48/72/96/192/384).  A file declared
+    # at 480 PPQ is read as 384, so every event lands 480/384 = 1.25x later -
+    # the song plays at 4/5 speed with notes 5/4 long while the tempo field
+    # still says the right BPM (measured on a 480 PPQ build, 2026-12-06).
+    FL_PPQ_OK = (48, 72, 96)
     target_ppq = int(_os.environ.get("TARGET_PPQ", "0")) or song.ppq
+    if target_ppq not in FL_PPQ_OK:
+        if _os.environ.get("PPQ_FORCE") == "1":
+            print("WARNING: PPQ %d is not one FL writes itself (%s); keeping it"
+                  " because PPQ_FORCE=1 - expect a wrong playback speed if FL"
+                  " does not support it" % (target_ppq, FL_PPQ_OK))
+        else:
+            print("WARNING: PPQ %d -> 96 (FL only supports its own PPQ values;"
+                  " other values are re-read as 384 and stretch the song by"
+                  " 480/384). Set PPQ_FORCE=1 to override." % target_ppq)
+            target_ppq = 96
     if target_ppq != song.ppq:
         k = target_ppq / song.ppq
         for tr in song.tracks:
             for n in tr.notes:
-                n.start = int(round(n.start * k)); n.end = int(round(n.end * k))
+                start = int(round(n.start * k))
+                n.start = start
+                n.end = max(start + 1, int(round(n.end * k)))   # never 0-length
             tr.bend = [(int(round(t * k)), v) for t, v in tr.bend]
             tr.cc = {cc: [(int(round(t * k)), v) for t, v in pts] for cc, pts in tr.cc.items()}
             tr.programs = [(int(round(t * k)), v) for t, v in tr.programs]
+            tr.programs_by_channel = {ch: [(int(round(t * k)), v) for t, v in pts]
+                                      for ch, pts in tr.programs_by_channel.items()}
+        song.markers = [(int(round(t * k)), n) for t, n in song.markers]
+        song.time_sigs = [(int(round(t * k)), s) for t, s in song.time_sigs]
         song.length_ticks = int(round(song.length_ticks * k))
         song.ppq = target_ppq
     ppq = song.ppq
     shift_bars = 0.0
     if shift_to_zero is None:
-        # an explicit song map already owns the timeline
-        do_shift = sections is None and _os.environ.get("SHIFT_TO_ZERO", "1") == "1"
+        # an explicit song map / marker map already owns the timeline
+        do_shift = (sections is None and not marker_sections
+                    and _os.environ.get("SHIFT_TO_ZERO", "1") == "1")
     else:
         do_shift = bool(shift_to_zero)
     if do_shift:
@@ -514,6 +577,13 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
                 tr.bend = [(t - first, v) for t, v in tr.bend if t - first >= 0]
                 tr.cc = {cc: [(t - first, v) for t, v in pts if t - first >= 0]
                          for cc, pts in tr.cc.items()}
+                # A program change before the first note is the *default* patch:
+                # dropping it (t - first < 0) left every channel on program 0.
+                tr.programs = [(max(0, t - first), v) for t, v in tr.programs]
+                tr.programs_by_channel = {ch: [(max(0, t - first), v) for t, v in pts]
+                                          for ch, pts in tr.programs_by_channel.items()}
+            song.markers = [(t - first, n) for t, n in song.markers if t - first >= 0]
+            song.time_sigs = [(t - first, s) for t, s in song.time_sigs if t - first >= 0]
             song.length_ticks = max(0, song.length_ticks - first)
             shift_bars = first / (ppq * song.time_sig[0])
     global MIN_SLIDE, MAX_SLIDE
@@ -523,39 +593,50 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
     global BAR_TICKS
     BAR_TICKS = bar
 
-    # ---- channels -------------------------------------------------------
+    # ---- channels (one per track x program) ----------------------------
     channels: list[ChannelDef] = []
-    for i, track in enumerate(song.tracks):
+    for track_pos, track in enumerate(song.tracks):
         used = {p.cc for p in PARAMS if p.cc is not None and track.cc.get(p.cc)}
         params = [p for p in PARAMS if (p.cc is None and track.bend) or p.cc in used]
-        channels.append(ChannelDef(
-            iid=i,
-            track_index=track.index,
-            name=channel_label(track),
-            color=palette(i),
-            notes=track.notes,
-            params=params,
-        ))
+        parts = split_track_parts(track)
+        for k, (midi_ch, program, notes) in enumerate(parts):
+            letter = chr(ord("A") + k) if len(parts) > 1 else ""
+            channels.append(ChannelDef(
+                iid=len(channels),
+                track_index=track.index,
+                track_pos=track_pos,
+                program=program,
+                midi_channel=midi_ch,
+                name=part_label(track, program, midi_ch, letter),
+                color=palette(len(channels)),
+                notes=notes,
+                params=params,
+            ))
 
-    # Sections are always given in *bars* and converted here: auto_sections()
-    # also returns bar indices, so both paths need the same multiplication
-    # (forgetting it on the auto path produced 1-bar clips that held no notes).
-    if sections is None or sections == "auto":
+    # ---- song map: explicit > markers > activity proposal ---------------
+    if sections is not None and sections != "auto":
+        resolved = [(nm, float(b0) * bar, float(b1) * bar) for nm, b0, b1 in sections]
+        src = "explicit"
+    elif marker_sections:
+        resolved = sections_from_markers(song)
+        src = "markers"
+        print("sections (markers):", ", ".join(
+            f"{n} @{a / bar:.0f}-{b / bar:.0f}" for n, a, b in resolved))
+    else:
         proposal = auto_sections(song)
         print("sections (auto):", ", ".join(f"{n} {a}-{b}" for n, a, b in proposal))
-        sections = [(nm, float(b0) * bar, float(b1) * bar) for nm, b0, b1 in proposal]
-    else:
-        sections = [(nm, float(b0) * bar, float(b1) * bar) for nm, b0, b1 in sections]
+        resolved = [(nm, float(b0) * bar, float(b1) * bar) for nm, b0, b1 in proposal]
+        src = "auto"
+    sections = resolved
     if _os.environ.get("DROP_LAST") == "1":
         sections = sections[:-1]
 
     # ---- clips (one per channel per section) ----------------------------
     patterns: list[Clip] = []
     for ch in channels:
-        track = song.tracks[ch.iid]
         for sname, b0, b1 in sections:
             lo, hi = b0, b1
-            notes = [n for n in track.notes if lo <= n.start < hi]
+            notes = [n for n in ch.notes if lo <= n.start < hi]
             if not notes:
                 continue
             start = min(n.start for n in notes)
@@ -592,7 +673,7 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
     auto_iid = len(channels)
     autos: list[AutoClip] = []
     for clip in ([] if NO_AUTO else patterns):
-        track = song.tracks[clip.channel.iid]
+        track = song.tracks[clip.channel.track_pos]
         for param in clip.channel.params:
             if param.key == "bend":
                 continue        # replaced by slide notes
@@ -710,10 +791,17 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
                 if r["preset"]:
                     by_preset.setdefault(r["preset"].lower(), []).append(r)
             for idx in range(len(channels)):
-                want = mapping.get(idx, "")
+                ch = channels[idx]
+                want = (mapping.get(idx) or mapping.get(ch.track_index)
+                        or mapping.get(ch.track_index - 1) or "")
                 hit = None
                 if want:
                     hit = next((c for c in by_preset.get(want.lower(), []) if c not in picked), None)
+                    if hit is None and by_preset.get(want.lower()):
+                        # two channels can legitimately share one preset
+                        # (e.g. a track that switches between two string patches
+                        # mapped to the same FLEX preset); the block is copied.
+                        hit = by_preset[want.lower()][0]
                 if hit is None:
                     if idx < len(ref_chans):
                         hit = ref_chans[idx]
@@ -757,14 +845,22 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
             events.append(Ev(194, utf16(song.title or "Untitled")))
         elif e.id == 206:
             events.append(Ev(206, utf16(genre)))
-        elif e.id == 197 and url:
-            events.append(Ev(197, utf16(url)))
+        elif e.id == 197:
+            # Empty url must *drop* the event: falling through to the generic
+            # branch copied the skeleton project's own link (a PyFLP GitHub URL)
+            # into every delivery.
+            if url:
+                events.append(Ev(197, utf16(url)))
         elif e.id == 207:
             events.append(Ev(207, utf16(artist if artist is not None else (song.title or ""))))
         elif e.id == 195:
             events.append(Ev(195, b"\x00\x00"))
         elif e.id == 217:
             continue                        # playlist time selection / loop bracket
+        elif e.id in (148, 205, 33, 34):
+            # time markers / time signature shipped inside the skeleton project:
+            # keep them and the song gets 16 phantom "3/2" markers before ours.
+            continue
         else:
             events.append(Ev(e.id, e.data))
 
@@ -803,6 +899,7 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
 
     # patterns
     note_flags = 0x4000   # FL writes this marker on every note
+    total_slides = 0
     for clip in patterns:
         events.append(Ev(65, u16(clip.pattern_index)))
         events.append(Ev(193, utf16(clip.name)))
@@ -810,10 +907,11 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
         events.append(Ev(157, b"\xff\xff\xff\xff"))
         events.append(Ev(158, b"\xff\xff\xff\xff"))
         events.append(Ev(164, u32(0 if _os.environ.get("PATLEN_ZERO") == "1" else max(1, clip.end - clip.start))))
-        track = song.tracks[clip.channel.iid]
+        track = song.tracks[clip.channel.track_pos]
         slides = []
         for n in clip.notes:
             slides.extend(slide_notes_for(track, n))
+        total_slides += len(slides)
         payload_notes = sorted(clip.notes + slides, key=lambda n: (n.start, n.key))
         blob = b"".join(note_payload(n, clip.start, clip.channel.iid, note_flags) for n in payload_notes)
         if blob:
@@ -930,12 +1028,31 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
         if i - 1 in row_names:
             events.append(Ev(239, utf16(row_names[i - 1])))
 
-    # section markers
-    for i, (sname, b0, _b1) in enumerate([] if NO_MARK else sections, start=1):
-        events.append(Ev(148, u32(max(0, int(round(b0))))))
-        events.append(Ev(33, bytes([song.time_sig[0]])))
-        events.append(Ev(34, bytes([song.time_sig[1]])))
-        events.append(Ev(205, utf16(f"{i:02d} {sname}")))
+    # section markers + time-signature markers (sorted by tick)
+    meta_marks: list[tuple[int, list[Ev]]] = []
+    section_ticks: set[int] = set()
+    if not NO_MARK:
+        for i, (sname, b0, _b1) in enumerate(sections, start=1):
+            tick = max(0, int(round(b0)))
+            n, d = song.sig_at(tick)
+            section_ticks.add(tick)
+            meta_marks.append((tick, [
+                Ev(148, u32(tick)),
+                Ev(33, bytes([n])), Ev(34, bytes([d])),
+                Ev(205, utf16(f"{i:02d} {sname}")),
+            ]))
+        for tick, (n, d) in song.time_sigs:
+            tick = int(round(tick))
+            if tick in section_ticks:
+                continue
+            meta_marks.append((tick, [
+                Ev(148, u32(tick)),
+                Ev(33, bytes([n])), Ev(34, bytes([d])),
+                Ev(205, utf16(f"{n}/{d}")),
+            ]))
+        meta_marks.sort(key=lambda x: x[0])
+        for _tick, evs in meta_marks:
+            events.extend(evs)
 
     # current arrangement pointer (closes the arrangement subtree)
     events.append(Ev(100, u16(0)))
@@ -948,18 +1065,73 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
     with open(out_path, "wb") as fh:
         fh.write(data)
 
-    return {
+    # ---- reconciliation: source notes vs notes actually written ---------
+    sec_ranges = [(b0, b1) for _n, b0, b1 in sections]
+
+    def _inside(tick: int) -> bool:
+        return any(lo <= tick < hi for lo, hi in sec_ranges)
+
+    source_notes = sum(len(tr.notes) for tr in song.tracks)
+    expected_notes = sum(1 for tr in song.tracks for n in tr.notes if _inside(n.start))
+    written_notes = sum(len(c.notes) for c in patterns)
+    dropped_notes = source_notes - expected_notes
+
+    mapped_ids = {p.cc for p in PARAMS if p.cc is not None}
+    cc_mapped: dict[int, int] = {}
+    cc_unmapped: dict[int, int] = {}
+    for tr in song.tracks:
+        for cc, pts in tr.cc.items():
+            bucket = cc_mapped if cc in mapped_ids else cc_unmapped
+            bucket[cc] = bucket.get(cc, 0) + len(pts)
+
+    channel_rows = []
+    for ch in channels:
+        channel_rows.append({
+            "iid": ch.iid,
+            "track": ch.track_index,
+            "program": ch.program,
+            "midi_channel": ch.midi_channel,
+            "name": ch.name,
+            "source_notes": len(ch.notes),
+            "written_notes": sum(len(c.notes) for c in ch.clips),
+        })
+
+    ok = written_notes == expected_notes
+    print("report: notes %d/%d (+%d slides), dropped %d, cc mapped %s / ignored %s, "
+          "sections %s(%d), sigs %d"
+          % (written_notes, expected_notes, total_slides, dropped_notes,
+             cc_mapped, cc_unmapped, src, len(sections), len(song.time_sigs)))
+    if not ok:
+        msg = ("note reconciliation failed: written %d != expected %d "
+               "(source %d, dropped %d)" % (written_notes, expected_notes,
+                                            source_notes, dropped_notes))
+        if STRICT_NOTES:
+            raise RuntimeError(msg)
+        print("WARNING: " + msg)
+
+    result = {
         "path": out_path,
         "size": len(data),
         "channels": len(channels),
         "automation_channels": len(autos),
         "flex_presets": flex_presets,
         "patterns": len(patterns),
-        "notes": sum(len(c.notes) for c in patterns),
+        "notes": written_notes,
+        "slides": total_slides,
+        "source_notes": source_notes,
+        "expected_notes": expected_notes,
+        "dropped_notes": dropped_notes,
+        "reconciliation_ok": ok,
+        "cc_mapped": cc_mapped,
+        "cc_unmapped": cc_unmapped,
+        "sections_source": src,
+        "markers": len(sections),
+        "time_sigs": len(song.time_sigs),
+        "midi_markers": [n for _t, n in song.markers],
         "rows": total_rows,
         "ppq": ppq,
         "bpm": song.bpm,
-        "markers": len(SECTIONS),
+        "channels_detail": channel_rows,
         "clips": [
             {
                 "pattern": c.pattern_index,
@@ -972,6 +1144,17 @@ def build(midi_path: str, out_path: str, ref: str | None = None,
             for c in patterns
         ],
     }
+
+    if report_path is None and _os.environ.get("REPORT", "1") != "0":
+        report_path = out_path + ".report.json"
+    if report_path:
+        import json as _json
+        os.makedirs(os.path.dirname(os.path.abspath(report_path)), exist_ok=True)
+        with open(report_path, "w", encoding="utf-8") as fh:
+            _json.dump(result, fh, ensure_ascii=False, indent=2)
+        result["report_path"] = report_path
+
+    return result
 
 
 if __name__ == "__main__":

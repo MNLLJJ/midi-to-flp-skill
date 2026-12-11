@@ -18,7 +18,8 @@
 请把 https://github.com/MNLLJJ/midi-to-flp-skill 安装成你的技能，步骤：
 1) clone 到你的 skills 目录（WorkBuddy 是 ~/.workbuddy/skills/midi-to-flp-skill，
    其他 agent 按你自己的约定放，并确认能被技能加载器识别）；
-2) 检查 Python 依赖：需要 mido（缺了就 pip install mido），Python 3.10+；
+2) 运行 python scripts/check_env.py；缺 mido 就 pip install mido（Python 3.10+，
+   3.10/3.13/3.14/3.15 均已实测）。不要安装 PyFLP——它不是依赖，且在新 Python 上会报错；
 3) 确认本机装了 FL Studio，报告版本（20.8 / 21+ / 2026 都行），
    并说明这个技能不需要你自带骨架工程——它会从 FL 安装目录自动找；
 4) 拿我给的任意一个 .flp（或你找一个）跑一次 scripts/validate_flp.py，
@@ -61,10 +62,40 @@ FL 的 FLP 格式没有公开文档，第三方库（PyFLP / JsFLP）的字段�
 | 混音器 | 整段取自 FL 的空工程，避免 0 音量/静音/硬打声像的坑 |
 | 校验 | `validate_flp.py` 检查片段长度、滑音、FLEX、标记、链接分布；`inspect_links.py` 解码 227 |
 
+## 环境要求（实测矩阵）
+
+| 组件 | 要求 | 实测结果（2026-12-11） |
+|---|---|---|
+| Python | **3.10+** | 3.10.11 / 3.13.14 / 3.14.10 / 3.15.2 **全部通过**：同一份 MIDI 构建出 241 音符、5 通道、16 Pattern、4 标记，产出字节数一致 |
+| mido | **>= 1.2.10**（`pip install mido`） | 1.3.3 在四个版本上均通过；3.14 上 pip 曾解析到 1.2.10，同样通过 |
+| FL Studio | 20.8 / 21+ / 2026 任一 | 用来取骨架、打开产出；**构建本身不启动 FL** |
+| PyFLP | **不需要，别装** | 2.2.1 只在 3.10 能解析（7 通道/16 Pattern）；3.13/3.14/3.15 直接 `TypeError: EventEnum has no members`，且不认 PPQ 480 |
+
+先跑一次自检（约 10 秒，不启动 FL）：
+
+```bash
+python scripts/check_env.py
+# Python : 3.13.14 (ok)
+# mido   : 1.3.3
+# FL     : FL Studio 20, FL Studio 2026
+# skeleton: .../scripts/ref/FL 20.8.4.flp
+# smoke  : ok (8/8 notes, 1 channels, PPQ 96)
+# READY
+```
+
+`check_env.py` 会现场生成一个 8 音符的 MIDI，走完整的「解析 → 构建 → 校验」链路：缺 mido、
+Python 过旧、骨架读不到、音符对账不一致，都会直接指出原因并以非零码退出。`--json` 便于 CI。
+
+> **关于 PyFLP**：技能里的 `rawflp.py` / `validate_flp.py` 是纯标准库实现，核心路径没有
+> `import pyflp`。PyFLP 只出现在旧调查脚本和文档的“第三方库字段可能错”案例里；
+> 它只吃平铺格式、不认 FL 2026 的 255 容器，在新 Python 上因 `EventEnum` 直接失败。
+> 新人**不要**为了“完整环境”去装它。
+
 ## 快速开始
 
 ```bash
 pip install mido            # 唯一的第三方依赖
+python scripts/check_env.py # 先确认环境（不启动 FL）
 
 # 1) 构建（骨架会自动从你的 FL 安装目录里找，见下）
 NO_COLOR=1 TARGET_PPQ=96 python -c "
@@ -127,6 +158,7 @@ scripts/flp/rawflp.py         事件级读写（自动展开 255 容器）
 scripts/flp/template.py       抽骨架 + 自动定位空工程混音器
 scripts/flp/midi_model.py     MIDI → 音符/CC/弯音
 scripts/flp/build_flp.py      主构建器
+scripts/check_env.py          环境自检（Python/mido/FL/骨架/构建链路）
 scripts/validate_flp.py       结构校验
 scripts/inspect_links.py      227 链接解码
 scripts/gui/                  合成鼠标键盘（仅在用户同意代劳时用）

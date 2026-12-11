@@ -163,9 +163,22 @@ class Template:
 
 
 def _block(events: list[Ev], start: int) -> list[Ev]:
-    """Channel block: from its ChannelID.New up to (excluding) the next one."""
+    """Channel block: from its ChannelID.New up to (excluding) the next one.
+
+    The *last* channel block otherwise runs to the end of the channel section
+    and swallows the project's patterns and time markers; copying that as a
+    prototype gave every generated project the skeleton's own "Default /
+    Colored / MIDI / Timemarkers" patterns and 16 phantom 3/2 markers.
+    Pattern (143/65), arrangement (99), mixer (236) and marker (148) starts are
+    hard boundaries too.
+    """
     end = start + 1
-    while end < len(events) and not (events[end].id == 64 and len(events[end].data) == 2):
+    while end < len(events):
+        e = events[end]
+        if e.id == 64 and len(e.data) == 2:
+            break
+        if e.id in (143, 65, 99, 236, 148):
+            break
         end += 1
     return events[start:end]
 

@@ -1,0 +1,2 @@
+# Only one third-party dependency. PyFLP is NOT required (and breaks on 3.13+).
+mido>=1.2.10,<2
